@@ -10,7 +10,7 @@ export function reportJson(report: ScanReport, outputPath?: string): void {
 
   if (outputPath) {
     writeFileSync(outputPath, json);
-    console.log(`\n Report written to ${outputPath}`);
+    console.error(`\n Report written to ${outputPath}`);
   } else {
     console.log(json);
   }

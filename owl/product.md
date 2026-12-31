@@ -14,7 +14,7 @@ openpen is an open-source CLI tool that performs automated API security scanning
 
 ## behaviors
 
-- the cli accepts a target url and runs security checks against it, producing a findings report.
+- the cli accepts a target url and runs security checks against it, producing a findings report. scan requires --spec or --paths; it does not load a yaml scan-config file.
 - the spec parser loads endpoint definitions from openapi 3.x or swagger 2.x specs, or from manually specified paths.
 - each check module sends crafted requests to target endpoints and analyzes responses for vulnerability indicators.
 - the fuzzer replaces placeholder tokens in urls and bodies with attack payloads, detects anomalies by comparing responses to a baseline.

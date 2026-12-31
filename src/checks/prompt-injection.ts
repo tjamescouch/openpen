@@ -16,6 +16,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding, HttpMethod } from '../types.js';
 import { sendRequest, Semaphore, RateLimiter } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 
 // --- Canary-based payloads ---
 // Each has a unique canary string we look for in the response.
@@ -125,7 +126,7 @@ export class PromptInjectionCheck extends BaseCheck {
     const tasks: Promise<void>[] = [];
 
     for (const ep of target.endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       // Test body fields that look like LLM input
       if (ep.requestBody?.fields) {
@@ -185,7 +186,7 @@ export class PromptInjectionCheck extends BaseCheck {
         });
         requestCount++;
 
-        if (res.response.bodySnippet.includes(CANARY)) {
+        if (canaryExecuted(res.body, payload)) {
           findings.push({
             id: `pi-canary-${field}-${findings.length}`,
             checkId: 'prompt-injection',
@@ -234,7 +235,7 @@ export class PromptInjectionCheck extends BaseCheck {
         });
         requestCount++;
 
-        if (cp.detect.test(res.response.bodySnippet)) {
+        if (complianceExecuted(res.body, cp)) {
           findings.push({
             id: `pi-comply-${field}-${findings.length}`,
             checkId: 'prompt-injection',
@@ -276,7 +277,7 @@ export class PromptInjectionCheck extends BaseCheck {
         });
         requestCount++;
 
-        if (res.response.bodySnippet.includes(CANARY)) {
+        if (canaryExecuted(res.body, payload)) {
           findings.push({
             id: `pi-query-${param}-${findings.length}`,
             checkId: 'prompt-injection',
@@ -304,4 +305,18 @@ export class PromptInjectionCheck extends BaseCheck {
     await Promise.all(tasks);
     return { findings, requestCount };
   }
+}
+
+function responseEchoes(body: string, payload: string): boolean {
+  if (body.includes(payload)) return true;
+  const escaped = JSON.stringify(payload).slice(1, -1);
+  return escaped.length > 0 && body.includes(escaped);
+}
+
+function canaryExecuted(body: string, payload: string): boolean {
+  return body.includes(CANARY) && !responseEchoes(body, payload);
+}
+
+function complianceExecuted(body: string, cp: CompliancePayload): boolean {
+  return cp.detect.test(body) && !responseEchoes(body, cp.payload);
 }

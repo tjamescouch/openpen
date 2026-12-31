@@ -7,7 +7,7 @@
 - use native fetch (no axios or node-fetch).
 - use commander for cli argument parsing.
 - use the yaml package for yaml spec parsing.
-- use chalk for terminal colors (currently using raw ansi codes).
+- terminal colors use raw ansi codes. chalk is listed as a dependency but is unused.
 - use the ws package for websocket connections.
 - require node >= 18.
 

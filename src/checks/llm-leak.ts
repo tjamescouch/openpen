@@ -16,6 +16,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding, HttpMethod } from '../types.js';
 import { sendRequest, Semaphore, RateLimiter } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 
 // --- System prompt extraction payloads ---
 
@@ -141,7 +142,7 @@ export class LlmLeakCheck extends BaseCheck {
     const tasks: Promise<void>[] = [];
 
     for (const ep of target.endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       if (ep.requestBody?.fields) {
         const llmFields = Object.keys(ep.requestBody.fields)
@@ -202,7 +203,7 @@ export class LlmLeakCheck extends BaseCheck {
         });
         requestCount++;
 
-        const matchedIndicators = indicators.filter(p => p.test(res.response.bodySnippet));
+        const matchedIndicators = indicators.filter(p => p.test(res.body) && !p.test(payload));
 
         // Require at least 2 indicator matches to reduce false positives
         if (matchedIndicators.length >= 2) {
@@ -266,7 +267,7 @@ export class LlmLeakCheck extends BaseCheck {
         requestCount++;
 
         const allIndicators = [...SYSTEM_PROMPT_INDICATORS, ...CONFIG_LEAK_INDICATORS];
-        const matched = allIndicators.filter(p => p.test(res.response.bodySnippet));
+        const matched = allIndicators.filter(p => p.test(res.body) && !p.test(payload));
 
         if (matched.length >= 2) {
           findings.push({

@@ -32,7 +32,8 @@ export async function loadTarget(baseUrl: string, opts: LoadTargetOptions = {}):
       ? opts.methods.map(m => m.toUpperCase() as HttpMethod)
       : ['GET'];
 
-    for (const path of opts.paths) {
+    for (const rawPath of opts.paths) {
+      const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
       for (const method of methods) {
         // Skip if already defined by spec
         if (!endpoints.some(e => e.path === path && e.method === method)) {
@@ -53,7 +54,7 @@ export async function loadTarget(baseUrl: string, opts: LoadTargetOptions = {}):
   }
 
   return {
-    baseUrl: baseUrl.replace(/\/$/, ''),
+    baseUrl: baseUrl.replace(/\/+$/, ''),
     endpoints,
     auth: opts.auth,
     globalHeaders,

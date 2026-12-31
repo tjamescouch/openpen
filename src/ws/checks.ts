@@ -3,7 +3,7 @@
  * Built-in protocol tests for common WS vulnerabilities
  */
 
-import { connect, sendAndWait, sendRaw, close, parseJson } from './engine.js';
+import { connect, sendAndWait, sendRaw, close, parseJson, drainGreeting } from './engine.js';
 import { verbose } from '../utils/logger.js';
 import type { WsTestResult, Severity } from '../types.js';
 
@@ -15,8 +15,26 @@ export interface WsCheckInfo {
 
 type WsCheck = {
   info: WsCheckInfo;
-  run: (url: string, timeout: number) => Promise<WsTestResult>;
+  run: (url: string, timeout: number, headers?: Record<string, string>) => Promise<WsTestResult>;
 };
+
+async function open(url: string, timeout: number, headers?: Record<string, string>) {
+  const conn = await connect(url, { timeout, headers });
+  await drainGreeting(conn);
+  return conn;
+}
+
+function isErrorPayload(value: Record<string, unknown>): boolean {
+  return value.type === 'ERROR' || Boolean(value.error);
+}
+
+function looksLikeGreeting(data: string): boolean {
+  const parsed = parseJson(data);
+  if (!parsed.parsed) return /welcome|hello|connected/i.test(data);
+  const value = parsed.value as Record<string, unknown>;
+  const type = String(value.type || '').toUpperCase();
+  return type === 'HELLO' || type === 'WELCOME' || type === 'CONNECTED';
+}
 
 /**
  * Check: Unauthenticated access
@@ -28,10 +46,10 @@ const unauthAccess: WsCheck = {
     name: 'Unauthenticated Access',
     description: 'Tests if server responds to commands without authentication',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     try {
-      const conn = await connect(url, { timeout });
+      const conn = await open(url, timeout, headers);
       // Try common discovery commands without auth
       const probes = [
         '{"type":"LIST_CHANNELS"}',
@@ -44,7 +62,7 @@ const unauthAccess: WsCheck = {
       const responses: string[] = [];
       for (const probe of probes) {
         const resp = await sendAndWait(conn, probe, { timeout: 1500 });
-        if (resp) {
+        if (resp && !looksLikeGreeting(resp)) {
           responses.push(resp);
           verbose(`  [ws-unauth] ${probe} -> ${resp.slice(0, 120)}`);
         }
@@ -56,7 +74,7 @@ const unauthAccess: WsCheck = {
         const p = parseJson(r);
         if (!p.parsed) return false;
         const v = p.value as Record<string, unknown>;
-        return v.type !== 'ERROR' && !v.error;
+        return !isErrorPayload(v);
       });
 
       if (successResponses.length > 0) {
@@ -105,10 +123,10 @@ const typeEnumeration: WsCheck = {
     name: 'Message Type Enumeration',
     description: 'Discovers valid protocol message types',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     try {
-      const conn = await connect(url, { timeout });
+      const conn = await open(url, timeout, headers);
 
       const types = [
         'IDENTIFY', 'LOGIN', 'AUTH', 'HELLO', 'REGISTER',
@@ -130,7 +148,7 @@ const typeEnumeration: WsCheck = {
 
       for (const type of types) {
         const resp = await sendAndWait(conn, JSON.stringify({ type }), { timeout: 500 });
-        if (resp) {
+        if (resp && !looksLikeGreeting(resp)) {
           const p = parseJson(resp);
           if (p.parsed) {
             const v = p.value as Record<string, unknown>;
@@ -187,7 +205,7 @@ const messageSizeLimit: WsCheck = {
     name: 'Message Size Limit',
     description: 'Tests if the server enforces WebSocket frame size limits',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     const sizes = [
       { label: '1KB', size: 1024 },
@@ -203,7 +221,7 @@ const messageSizeLimit: WsCheck = {
     try {
       for (const { label, size } of sizes) {
         try {
-          const conn = await connect(url, { timeout });
+          const conn = await open(url, timeout, headers);
           const payload = JSON.stringify({ type: 'PING', data: 'x'.repeat(size) });
           sendRaw(conn, payload);
 
@@ -296,10 +314,10 @@ const rateLimiting: WsCheck = {
     name: 'Rate Limiting',
     description: 'Tests if the server enforces message rate limits',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     try {
-      const conn = await connect(url, { timeout });
+      const conn = await open(url, timeout, headers);
 
       // Send 20 messages as fast as possible
       const burstCount = 20;
@@ -380,7 +398,7 @@ const connectionFlood: WsCheck = {
     name: 'Connection Flood',
     description: 'Tests if the server limits concurrent connections per IP',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     const maxConns = 15;
     const conns: (Awaited<ReturnType<typeof connect>> | null)[] = [];
@@ -390,7 +408,7 @@ const connectionFlood: WsCheck = {
     try {
       for (let i = 0; i < maxConns; i++) {
         try {
-          const conn = await connect(url, { timeout: 2000 });
+          const conn = await connect(url, { timeout: Math.min(timeout, 2000), headers });
           conns.push(conn);
           verbose(`  [ws-flood] Connection ${i + 1} opened`);
         } catch {
@@ -462,10 +480,10 @@ const invalidMessages: WsCheck = {
     name: 'Invalid Message Handling',
     description: 'Tests server response to malformed and malicious payloads',
   },
-  async run(url, timeout) {
+  async run(url, timeout, headers) {
     const start = Date.now();
     try {
-      const conn = await connect(url, { timeout });
+      const conn = await open(url, timeout, headers);
 
       // Keep to 8 payloads to stay under pre-auth rate limits
       const payloads = [

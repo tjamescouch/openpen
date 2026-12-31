@@ -13,7 +13,7 @@ the cli is the entry point. it parses command-line arguments, orchestrates scans
 
 - accepts `scan`, `fuzz`, `info`, `ws-test`, and `list-checks` commands.
 - parses auth headers and bearer tokens into a unified auth config.
-- loads a scan target from spec or manual paths, then runs selected checks sequentially.
+- loads a scan target from spec or manual paths, then runs selected checks. some checks issue requests concurrently within the configured concurrency and rate limits.
 - assembles a scan report from all check results and delegates to the reporter.
 - the `fuzz` command drives the fuzzer against a single url with a chosen wordlist.
 - the `info` command performs reconnaissance by listing endpoints and fingerprinting server headers.
@@ -42,8 +42,8 @@ the spec parser loads api endpoint definitions from openapi specs, urls, or manu
 ### capabilities
 
 - fetches specs from http urls or reads from local files.
-- parses openapi 3.x and swagger 2.x documents (json or yaml).
-- extracts endpoints with their http methods, path/query/header/cookie parameters, and request body schemas.
+- parses openapi 3.x and swagger 2.x documents (json or yaml), including documents that start with ---.
+- extracts endpoints with their http methods, path/query/header/cookie parameters, and request body schemas. path-level parameters are merged, and local $ref/allOf schemas are resolved.
 - merges manually specified paths with spec-defined endpoints without duplication.
 - filters endpoints by http method when requested.
 
@@ -112,9 +112,9 @@ the fuzzer sends mutated attack payloads to a target url and detects response an
 
 - replaces `FUZZ` placeholders in urls and request bodies with each payload from the selected wordlist.
 - sends a clean baseline request when requested, then compares subsequent responses.
-- detects four anomaly types: status code changes (especially 5xx), response length deviation (>50%), timing anomalies (>3x baseline and >3s), and error string patterns (sql errors, stack traces, system paths).
+- detects four anomaly types: status code changes (especially 5xx), response length deviation (>50% of the full body length), timing anomalies (>3x baseline and >3s), and error string patterns (sql errors, stack traces, system paths).
 - detects payload reflection in response bodies.
-- mutates payloads using url-encoding, double-encoding, unicode escapes, case-swapping, null-byte appending, and string concatenation splitting.
+- requires a FUZZ placeholder in the url or body. a payload mutator module exists in the tree but is not wired into the fuzz command.
 
 ### interfaces
 
@@ -200,10 +200,10 @@ the http client provides low-level request execution with concurrency and rate c
 ### capabilities
 
 - sends http requests using native fetch with configurable method, headers, body, and timeout.
-- sets a default user-agent header (`openpen/0.1.0`).
+- sets a default user-agent header (`openpen/0.2.0`).
 - defaults content-type to `application/json` when a body is present.
 - captures request summary (url, method, headers, body) and response summary (status, headers, body snippet, response time).
-- body snippets are truncated to 500 characters.
+- stored body snippets are truncated to 500 characters. detectors inspect a capped full body (up to 1,000,000 bytes).
 - follows redirects.
 
 ### interfaces
@@ -211,7 +211,7 @@ the http client provides low-level request execution with concurrency and rate c
 - input: `sendRequest(options)` with url, method, headers, body, timeout.
 - output: `HttpResponse` with request summary, response summary, and raw headers.
 - `Semaphore` class for concurrency limiting (acquire/release).
-- `RateLimiter` class for token-bucket rate limiting (wait).
+- `RateLimiter` class for serialized minimum-interval rate limiting (wait).
 
 ### invariants
 

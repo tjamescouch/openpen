@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest, Semaphore, RateLimiter } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 import { SSRF_PAYLOADS } from '../fuzzer/payloads.js';
 
 const SSRF_INDICATORS = [
@@ -41,7 +42,7 @@ export class SsrfCheck extends BaseCheck {
     const tasks: Promise<void>[] = [];
 
     for (const ep of target.endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       const queryParams = ep.parameters.filter(p => p.in === 'query');
       // Test named URL-like params, or common param names if none defined
@@ -64,9 +65,9 @@ export class SsrfCheck extends BaseCheck {
               });
               requestCount++;
 
-              // Check for SSRF indicators in response
+              // Check for SSRF indicators in response, ignoring payload reflection
               for (const indicator of SSRF_INDICATORS) {
-                if (indicator.test(res.response.bodySnippet)) {
+                if (indicator.test(res.body) && !indicator.test(payload)) {
                   findings.push({
                     id: `ssrf-${param.name}-${findings.length}`,
                     checkId: this.id,
@@ -76,7 +77,7 @@ export class SsrfCheck extends BaseCheck {
                     method: ep.method,
                     parameter: param.name,
                     payload,
-                    evidence: `SSRF indicator in response: ${res.response.bodySnippet.slice(0, 200)}`,
+                    evidence: `SSRF indicator in response: ${res.body.slice(0, 200)}`,
                     description: `Parameter "${param.name}" may be vulnerable to SSRF. The server appears to fetch attacker-controlled URLs.`,
                     remediation: 'Validate and sanitize all URL inputs. Use allowlists for permitted domains. Block requests to internal/metadata IPs.',
                     owaspCategory: this.owaspCategory,
@@ -84,42 +85,6 @@ export class SsrfCheck extends BaseCheck {
                     response: res.response,
                   });
                   break;
-                }
-              }
-
-              // Check for different behavior with internal URLs
-              if (res.response.statusCode === 200 && payload.includes('127.0.0.1')) {
-                // Compare with a non-internal URL
-                const extUrl = `${url}?${encodeURIComponent(param.name)}=${encodeURIComponent('http://example.com')}`;
-                try {
-                  const extRes = await sendRequest({
-                    url: extUrl,
-                    method: ep.method,
-                    headers: target.globalHeaders,
-                    timeout: config.timeout,
-                  });
-                  requestCount++;
-
-                  if (res.response.bodySnippet !== extRes.response.bodySnippet) {
-                    findings.push({
-                      id: `ssrf-diff-${param.name}-${findings.length}`,
-                      checkId: this.id,
-                      checkName: this.name,
-                      severity: 'high',
-                      endpoint: url,
-                      method: ep.method,
-                      parameter: param.name,
-                      payload,
-                      evidence: `Different responses for internal (${payload}) vs external URL`,
-                      description: `Parameter "${param.name}" produces different responses for internal vs external URLs, suggesting server-side URL fetching.`,
-                      remediation: 'Block requests to internal IPs and cloud metadata endpoints. Use URL allowlists.',
-                      owaspCategory: this.owaspCategory,
-                      request: res.request,
-                      response: res.response,
-                    });
-                  }
-                } catch {
-                  // skip comparison
                 }
               }
             } catch {

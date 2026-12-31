@@ -90,6 +90,7 @@ export interface ResponseSummary {
   statusCode: number;
   headers: Record<string, string>;
   bodySnippet: string;
+  bodyLength: number;
   responseTime: number;
 }
 

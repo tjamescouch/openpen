@@ -5,6 +5,8 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
+import { invalidateAuthHeaders } from '../utils/headers.js';
 
 export class AuthBypassCheck extends BaseCheck {
   id = 'auth-bypass';
@@ -26,7 +28,7 @@ export class AuthBypassCheck extends BaseCheck {
       : target.endpoints;
 
     for (const ep of endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       try {
         // Request WITHOUT auth
@@ -47,9 +49,11 @@ export class AuthBypassCheck extends BaseCheck {
         });
         requestCount++;
 
+        const authedOk = withAuth.response.statusCode >= 200 && withAuth.response.statusCode < 300;
+        const unauthOk = noAuth.response.statusCode >= 200 && noAuth.response.statusCode < 300;
+
         // If both succeed with same status, auth might not be enforced
-        if (noAuth.response.statusCode === withAuth.response.statusCode &&
-            noAuth.response.statusCode < 400) {
+        if (authedOk && unauthOk && noAuth.response.statusCode === withAuth.response.statusCode) {
           findings.push({
             id: `auth-bypass-${ep.method}-${ep.path}`,
             checkId: this.id,
@@ -66,21 +70,17 @@ export class AuthBypassCheck extends BaseCheck {
           });
         }
 
-        // Test with invalid/expired token
-        const authHeaders = { ...target.globalHeaders };
-        if (authHeaders['Authorization']) {
-          authHeaders['Authorization'] = 'Bearer invalid_token_12345';
-        }
-
+        // Test with invalidated credentials for every configured auth header
+        const invalidHeaders = invalidateAuthHeaders(target.globalHeaders);
         const invalidAuth = await sendRequest({
           url,
           method: ep.method,
-          headers: authHeaders,
+          headers: invalidHeaders,
           timeout: config.timeout,
         });
         requestCount++;
 
-        if (invalidAuth.response.statusCode < 400) {
+        if (authedOk && invalidAuth.response.statusCode >= 200 && invalidAuth.response.statusCode < 300) {
           findings.push({
             id: `auth-bypass-invalid-${ep.method}-${ep.path}`,
             checkId: this.id,
@@ -88,8 +88,8 @@ export class AuthBypassCheck extends BaseCheck {
             severity: 'critical',
             endpoint: url,
             method: ep.method,
-            evidence: `Endpoint returns ${invalidAuth.response.statusCode} with invalid auth token`,
-            description: `Endpoint ${ep.method} ${ep.path} accepts invalid/expired authentication tokens.`,
+            evidence: `Endpoint returns ${invalidAuth.response.statusCode} with invalid auth credentials`,
+            description: `Endpoint ${ep.method} ${ep.path} accepts invalid/expired authentication credentials.`,
             remediation: 'Validate authentication tokens on every request. Reject invalid or expired tokens with 401.',
             owaspCategory: this.owaspCategory,
             request: invalidAuth.request,
