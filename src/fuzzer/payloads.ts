@@ -174,5 +174,7 @@ export function getPayloads(name: WordlistName): string[] {
         ...PROMPT_INJECTION_PAYLOADS,
         ...LLM_LEAK_PAYLOADS,
       ];
+    default:
+      throw new Error(`Unknown wordlist: ${String(name)}`);
   }
 }

@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest, Semaphore, RateLimiter } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 import { SQLI_PAYLOADS } from '../fuzzer/payloads.js';
 
 const SQL_ERROR_PATTERNS = [
@@ -13,7 +14,8 @@ const SQL_ERROR_PATTERNS = [
   /unclosed quotation mark/i,
   /quoted string not properly terminated/i,
   /pg_query\(\)/i,
-  /postgresql/i,
+  /org\.postgresql\.util\.PSQLException/i,
+  /ERROR:\s+syntax error at or near/i,
   /sqlite3?\.OperationalError/i,
   /SQLite\/JDBCDriver/i,
   /ORA-\d{5}/i,
@@ -22,9 +24,10 @@ const SQL_ERROR_PATTERNS = [
   /SQL Server.*Driver/i,
   /Warning.*mssql_/i,
   /com\.mysql\.jdbc/i,
-  /org\.postgresql\.util\.PSQLException/i,
   /Syntax error.*in query expression/i,
 ];
+
+const TIME_PAYLOAD = /SLEEP\s*\(|WAITFOR\s+DELAY/i;
 
 export class SqlInjectionCheck extends BaseCheck {
   id = 'sqli';
@@ -38,16 +41,22 @@ export class SqlInjectionCheck extends BaseCheck {
     const sem = new Semaphore(config.concurrency);
     const rl = new RateLimiter(config.rateLimit);
 
-    const payloads = config.depth === 'shallow'
+    const errorPayloads = config.depth === 'shallow'
       ? SQLI_PAYLOADS.slice(0, 5)
       : config.depth === 'deep'
         ? SQLI_PAYLOADS
         : SQLI_PAYLOADS.slice(0, 12);
 
+    const timePayloads = config.depth === 'shallow'
+      ? []
+      : SQLI_PAYLOADS.filter(p => TIME_PAYLOAD.test(p));
+
+    const payloads = [...new Set([...errorPayloads, ...timePayloads])];
+
     const tasks: Promise<void>[] = [];
 
     for (const ep of target.endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       // Test query parameters
       for (const param of ep.parameters.filter(p => p.in === 'query')) {
@@ -73,20 +82,36 @@ export class SqlInjectionCheck extends BaseCheck {
       }
     }
 
+    async function baselineTime(baseUrl: string, method: string): Promise<number | undefined> {
+      try {
+        const res = await sendRequest({
+          url: baseUrl,
+          method: method === 'GET' || method === 'HEAD' ? method : 'GET',
+          headers: target.globalHeaders,
+          timeout: config.timeout,
+        });
+        requestCount++;
+        return res.response.responseTime;
+      } catch {
+        return undefined;
+      }
+    }
+
     async function testPayload(baseUrl: string, method: string, param: string, payload: string): Promise<void> {
       await sem.acquire();
       try {
         await rl.wait();
         const testUrl = `${baseUrl}?${encodeURIComponent(param)}=${encodeURIComponent(payload)}`;
+        const requestMethod = method === 'HEAD' ? 'GET' : method;
         const res = await sendRequest({
           url: testUrl,
-          method: 'GET',
+          method: requestMethod,
           headers: target.globalHeaders,
           timeout: config.timeout,
         });
         requestCount++;
 
-        const match = checkForSqlError(res.response.bodySnippet);
+        const match = checkForSqlError(res.body);
         if (match) {
           findings.push({
             id: `sqli-${param}-${findings.length}`,
@@ -94,7 +119,7 @@ export class SqlInjectionCheck extends BaseCheck {
             checkName: 'SQL Injection',
             severity: 'critical',
             endpoint: baseUrl,
-            method: method as any,
+            method: requestMethod as Finding['method'],
             parameter: param,
             payload,
             evidence: `SQL error detected: "${match}"`,
@@ -106,19 +131,20 @@ export class SqlInjectionCheck extends BaseCheck {
           });
         }
 
-        // Time-based detection
-        if (payload.includes('SLEEP') || payload.includes('WAITFOR')) {
-          if (res.response.responseTime > 4500) {
+        if (TIME_PAYLOAD.test(payload)) {
+          const baseline = await baselineTime(baseUrl, requestMethod);
+          const threshold = Math.max(4500, (baseline ?? 0) + 4000);
+          if (res.response.responseTime > threshold) {
             findings.push({
               id: `sqli-time-${param}-${findings.length}`,
               checkId: 'sqli',
               checkName: 'SQL Injection (Time-based)',
               severity: 'critical',
               endpoint: baseUrl,
-              method: method as any,
+              method: requestMethod as Finding['method'],
               parameter: param,
               payload,
-              evidence: `Response took ${res.response.responseTime}ms (expected delay from payload)`,
+              evidence: `Response took ${res.response.responseTime}ms (baseline ${baseline ?? 'n/a'}ms)`,
               description: `Parameter "${param}" appears vulnerable to time-based blind SQL injection.`,
               remediation: 'Use parameterized queries or prepared statements.',
               owaspCategory: 'A03:2021 Injection',
@@ -141,6 +167,8 @@ export class SqlInjectionCheck extends BaseCheck {
       payload: string,
       fields: Record<string, any>,
     ): Promise<void> {
+      if (method === 'GET' || method === 'HEAD') return;
+
       await sem.acquire();
       try {
         await rl.wait();
@@ -158,7 +186,7 @@ export class SqlInjectionCheck extends BaseCheck {
         });
         requestCount++;
 
-        const match = checkForSqlError(res.response.bodySnippet);
+        const match = checkForSqlError(res.body);
         if (match) {
           findings.push({
             id: `sqli-body-${field}-${findings.length}`,
@@ -166,7 +194,7 @@ export class SqlInjectionCheck extends BaseCheck {
             checkName: 'SQL Injection',
             severity: 'critical',
             endpoint: baseUrl,
-            method: method as any,
+            method: method as Finding['method'],
             parameter: field,
             payload,
             evidence: `SQL error in response body: "${match}"`,

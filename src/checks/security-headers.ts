@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 
 const REQUIRED_HEADERS: { name: string; severity: 'medium' | 'low' | 'info'; desc: string; remediation: string }[] = [
   {
@@ -65,7 +66,7 @@ export class SecurityHeadersCheck extends BaseCheck {
     // Test the base URL and first few endpoints
     const urlsToTest = [
       target.baseUrl,
-      ...target.endpoints.slice(0, 3).map(ep => target.baseUrl + ep.path),
+      ...target.endpoints.slice(0, 3).map(ep => endpointUrl(target, ep)),
     ];
     const tested = new Set<string>();
 
@@ -82,8 +83,12 @@ export class SecurityHeadersCheck extends BaseCheck {
         });
         requestCount++;
 
+        const isHttps = url.startsWith('https://');
+
         // Check missing headers
         for (const header of REQUIRED_HEADERS) {
+          if (header.name === 'strict-transport-security' && !isHttps) continue;
+          if (header.name === 'x-xss-protection') continue;
           if (!res.response.headers[header.name]) {
             findings.push({
               id: `${this.id}-missing-${header.name}`,

@@ -37,11 +37,16 @@ export class FuzzEngine {
   }
 
   async fuzz(req: FuzzRequest): Promise<FuzzResult[]> {
+    if (!req.url.includes('FUZZ') && !(req.body && req.body.includes('FUZZ'))) {
+      throw new Error('Fuzz target must include a FUZZ placeholder in the URL or body');
+    }
+
     const payloads = getPayloads(req.wordlist as WordlistName);
     info(` Payloads:  ${payloads.length}`);
 
     // Get baseline if requested
     let baselineResponse: ResponseSummary | undefined;
+    let baselineBody: string | undefined;
     if (req.baseline) {
       verbose('  Getting baseline response...');
       const cleanUrl = req.url.replace(/FUZZ/g, 'test');
@@ -55,7 +60,8 @@ export class FuzzEngine {
           timeout: this.config.timeout,
         });
         baselineResponse = res.response;
-        verbose(`  Baseline: ${baselineResponse.statusCode} (${baselineResponse.responseTime}ms, ${baselineResponse.bodySnippet.length} bytes)`);
+        baselineBody = res.body;
+        verbose(`  Baseline: ${baselineResponse.statusCode} (${baselineResponse.responseTime}ms, ${baselineResponse.bodyLength} bytes)`);
       } catch {
         verbose('  Baseline request failed, continuing without');
       }
@@ -80,7 +86,7 @@ export class FuzzEngine {
           timeout: this.config.timeout,
         });
 
-        const anomalies = detectAnomalies(res.response, baselineResponse, payload, detectors);
+        const anomalies = detectAnomalies(res.response, res.body, baselineResponse, baselineBody, payload, detectors);
 
         results.push({
           payload,
@@ -105,7 +111,9 @@ export class FuzzEngine {
 
 function detectAnomalies(
   response: ResponseSummary,
+  body: string,
   baseline: ResponseSummary | undefined,
+  _baselineBody: string | undefined,
   payload: string,
   detectors: Set<string>,
 ): AnomalyType[] {
@@ -125,8 +133,8 @@ function detectAnomalies(
 
   // Response length anomaly
   if (detectors.has('length') && baseline) {
-    const baseLen = baseline.bodySnippet.length;
-    const resLen = response.bodySnippet.length;
+    const baseLen = baseline.bodyLength;
+    const resLen = response.bodyLength;
     if (baseLen > 0) {
       const ratio = Math.abs(resLen - baseLen) / baseLen;
       if (ratio > 0.5) {
@@ -144,20 +152,20 @@ function detectAnomalies(
 
   // Error string detection
   if (detectors.has('content')) {
-    const body = response.bodySnippet.toLowerCase();
+    const lowerBody = body.toLowerCase();
     const errorPatterns = [
-      'sql syntax', 'mysql', 'postgresql', 'sqlite', 'ora-',
+      'sql syntax', 'mysql', 'sqlite', 'ora-',
       'syntax error', 'uncaught exception', 'stack trace',
       'internal server error', 'fatal error',
       'root:', '/etc/passwd', '/bin/sh',
       'access denied', 'permission denied',
     ];
-    if (errorPatterns.some(p => body.includes(p))) {
+    if (errorPatterns.some(p => lowerBody.includes(p))) {
       anomalies.push('error_string');
     }
 
     // Check for payload reflection (potential XSS)
-    if (response.bodySnippet.includes(payload)) {
+    if (body.includes(payload)) {
       anomalies.push('reflection');
     }
   }

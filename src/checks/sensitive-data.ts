@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest } from '../utils/http.js';
+import { endpointUrl, joinUrl } from '../utils/endpoint.js';
 
 const SENSITIVE_PATTERNS: { name: string; pattern: RegExp; severity: 'high' | 'medium' | 'low' }[] = [
   { name: 'email', pattern: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, severity: 'low' },
@@ -37,6 +38,25 @@ const COMMON_LEAK_PATHS = [
   '/.well-known/security.txt',
 ];
 
+const PUBLIC_DOC_PATHS = new Set([
+  '/graphql',
+  '/swagger.json',
+  '/api-docs',
+  '/.well-known/security.txt',
+]);
+
+const LEAK_CONTENT_HINTS = [
+  /password\s*[:=]/i,
+  /secret\s*[:=]/i,
+  /api[_-]?key\s*[:=]/i,
+  /BEGIN (?:RSA |EC )?PRIVATE KEY/,
+  /\[core\]/,
+  /repositoryformatversion/,
+  /AKIA[0-9A-Z]{16}/,
+  /phpinfo\(\)/i,
+  /Exception in thread/,
+];
+
 export class SensitiveDataCheck extends BaseCheck {
   id = 'sensitive-data';
   name = 'Sensitive Data Exposure';
@@ -49,7 +69,7 @@ export class SensitiveDataCheck extends BaseCheck {
 
     // Check endpoint responses for sensitive data
     for (const ep of target.endpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       try {
         const res = await sendRequest({
@@ -61,7 +81,7 @@ export class SensitiveDataCheck extends BaseCheck {
         requestCount++;
 
         for (const sp of SENSITIVE_PATTERNS) {
-          const matches = res.response.bodySnippet.match(sp.pattern);
+          const matches = res.body.match(sp.pattern);
           if (matches && matches.length > 0) {
             // Don't flag emails in obvious contexts (like user profile endpoints)
             if (sp.name === 'email' && matches.length < 3) continue;
@@ -93,7 +113,7 @@ export class SensitiveDataCheck extends BaseCheck {
       : COMMON_LEAK_PATHS;
 
     for (const path of leakPaths) {
-      const url = target.baseUrl + path;
+      const url = joinUrl(target.baseUrl, path);
       try {
         const res = await sendRequest({
           url,
@@ -103,27 +123,29 @@ export class SensitiveDataCheck extends BaseCheck {
         });
         requestCount++;
 
-        if (res.response.statusCode === 200 && res.response.bodySnippet.length > 10) {
-          let severity: 'high' | 'medium' | 'low' = 'medium';
-          if (path.includes('.env') || path.includes('.git') || path.includes('config')) {
-            severity = 'high';
-          }
+        if (res.response.statusCode !== 200 || res.body.length <= 10) continue;
+        if (PUBLIC_DOC_PATHS.has(path) && !looksSensitive(res.body)) continue;
+        if (!PUBLIC_DOC_PATHS.has(path) && !looksSensitive(res.body) && !isHighRiskPath(path)) continue;
 
-          findings.push({
-            id: `sensitive-leak-path-${path}`,
-            checkId: this.id,
-            checkName: this.name,
-            severity,
-            endpoint: url,
-            method: 'GET',
-            evidence: `Path ${path} returned 200 with ${res.response.bodySnippet.length} bytes`,
-            description: `Sensitive path ${path} is accessible and returns content. This may expose configuration, debug info, or secrets.`,
-            remediation: `Block access to ${path}. Ensure sensitive files are not served by the web server.`,
-            owaspCategory: this.owaspCategory,
-            request: res.request,
-            response: res.response,
-          });
+        let severity: 'high' | 'medium' | 'low' = 'medium';
+        if (isHighRiskPath(path) && looksSensitive(res.body)) {
+          severity = 'high';
         }
+
+        findings.push({
+          id: `sensitive-leak-path-${path}`,
+          checkId: this.id,
+          checkName: this.name,
+          severity,
+          endpoint: url,
+          method: 'GET',
+          evidence: `Path ${path} returned 200 with ${res.response.bodyLength} bytes`,
+          description: `Sensitive path ${path} is accessible and returns content. This may expose configuration, debug info, or secrets.`,
+          remediation: `Block access to ${path}. Ensure sensitive files are not served by the web server.`,
+          owaspCategory: this.owaspCategory,
+          request: res.request,
+          response: res.response,
+        });
       } catch {
         // skip
       }
@@ -131,4 +153,12 @@ export class SensitiveDataCheck extends BaseCheck {
 
     return { findings, requestCount };
   }
+}
+
+function isHighRiskPath(path: string): boolean {
+  return path.includes('.env') || path.includes('.git') || path.includes('config');
+}
+
+function looksSensitive(body: string): boolean {
+  return LEAK_CONTENT_HINTS.some(pattern => pattern.test(body));
 }

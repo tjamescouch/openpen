@@ -4,12 +4,12 @@ Open source CLI for API fuzzing and penetration testing.
 
 ## Features
 
-- **API fuzzing** — Automated endpoint discovery and input mutation
+- **API fuzzing** — Input mutation against a `FUZZ` placeholder in the URL or body
 - **Authentication testing** — Token handling, session management, auth bypass checks
-- **Rate limit detection** — Identifies rate limiting behavior and thresholds
 - **WebSocket testing** — Protocol-level security checks for WS endpoints
-- **YAML configs** — Define scan targets and test suites declaratively
+- **OpenAPI/Swagger input** — Load endpoints from OpenAPI 3.x or Swagger 2.x specs
 - **OWASP coverage** — Tests aligned with OWASP API Security Top 10
+- **LLM checks** — Prompt injection and information-leak probes for LLM-facing APIs
 
 ## Quick Start
 
@@ -17,9 +17,25 @@ Open source CLI for API fuzzing and penetration testing.
 npm install
 npm run build
 
-# Run a scan
-openpen scan target.yaml
+# Scan an API by base URL. Provide --spec and/or --paths.
+node dist/cli.js scan https://api.example.com --spec ./openapi.yaml
+node dist/cli.js scan https://api.example.com --paths /health,/users/{id}
+
+# After linking or installing the package binary:
+openpen scan https://api.example.com --spec ./openapi.yaml
 ```
+
+`scan` expects a base URL, not a YAML config file. Use `--spec` for OpenAPI/Swagger documents and `--paths` for manual endpoints.
+
+Useful flags:
+
+- `--checks` / `--exclude-checks` — select HTTP or WebSocket check IDs
+- `--auth-header` / `--auth-token` — send credentials
+- `--depth shallow|normal|deep` — payload volume
+- `--format json` — machine-readable report on stdout
+- `--timeout`, `--concurrency`, `--rate-limit` — positive integers
+
+The process exits `1` when a scan finds critical or high issues, when fuzzing reports anomalies, when a WebSocket check fails, or when input is invalid.
 
 ## Responsible Use
 

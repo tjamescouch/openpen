@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 
 const DANGEROUS_FIELDS = [
   'role', 'admin', 'is_admin', 'isAdmin',
@@ -41,7 +42,7 @@ export class MassAssignmentCheck extends BaseCheck {
         : DANGEROUS_FIELDS.slice(0, 12);
 
     for (const ep of writeEndpoints) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       // Build a base body from the schema
       const baseBody: Record<string, any> = {};
@@ -52,7 +53,7 @@ export class MassAssignmentCheck extends BaseCheck {
       }
 
       // First, send clean request to get baseline
-      let baselineStatus: number;
+      let baselineBody = '';
       try {
         const baseline = await sendRequest({
           url,
@@ -62,7 +63,8 @@ export class MassAssignmentCheck extends BaseCheck {
           timeout: config.timeout,
         });
         requestCount++;
-        baselineStatus = baseline.response.statusCode;
+        baselineBody = baseline.body;
+        if (baseline.response.statusCode >= 400) continue;
       } catch {
         continue;
       }
@@ -71,9 +73,10 @@ export class MassAssignmentCheck extends BaseCheck {
       for (const field of fields) {
         if (baseBody[field] !== undefined) continue; // skip fields already in schema
 
+        const injected = getFieldValue(field);
         const testBody = {
           ...baseBody,
-          [field]: getFieldValue(field),
+          [field]: injected,
         };
 
         try {
@@ -86,14 +89,13 @@ export class MassAssignmentCheck extends BaseCheck {
           });
           requestCount++;
 
-          // If the server accepts the extra field without error
           if (res.response.statusCode < 400) {
-            // Check if the field is reflected in the response
-            const responseBody = res.response.bodySnippet;
+            const responseBody = res.body;
             const fieldReflected = responseBody.includes(`"${field}"`) ||
                                    responseBody.includes(`"${field.replace(/_/g, '')}"`);
+            const valueReflected = responseBody.includes(JSON.stringify(injected));
 
-            if (fieldReflected) {
+            if (fieldReflected && valueReflected) {
               findings.push({
                 id: `mass-assign-${ep.method}-${ep.path}-${field}`,
                 checkId: this.id,
@@ -117,24 +119,22 @@ export class MassAssignmentCheck extends BaseCheck {
         }
       }
 
-      // Test prototype pollution
+      // Test prototype pollution with a raw JSON body so __proto__ is serialized
       try {
-        const pollutionBody = {
-          ...baseBody,
-          '__proto__': { 'isAdmin': true },
-          'constructor': { 'prototype': { 'isAdmin': true } },
-        };
+        const pollutionBody = buildPrototypePollutionBody(baseBody);
 
         const res = await sendRequest({
           url,
           method: ep.method,
           headers: { ...target.globalHeaders, 'Content-Type': 'application/json' },
-          body: JSON.stringify(pollutionBody),
+          body: pollutionBody,
           timeout: config.timeout,
         });
         requestCount++;
 
-        if (res.response.statusCode < 400) {
+        const echoed = res.body.includes('__proto__') || res.body.includes(pollutionBody);
+        const polluted = !echoed && /"isAdmin"\s*:\s*true/.test(res.body) && !/"isAdmin"\s*:\s*true/.test(baselineBody);
+        if (res.response.statusCode < 400 && polluted) {
           findings.push({
             id: `mass-assign-proto-${ep.method}-${ep.path}`,
             checkId: this.id,
@@ -142,9 +142,9 @@ export class MassAssignmentCheck extends BaseCheck {
             severity: 'high',
             endpoint: url,
             method: ep.method,
-            payload: JSON.stringify(pollutionBody),
-            evidence: `Server accepted __proto__ / constructor fields without error (${res.response.statusCode})`,
-            description: `Endpoint ${ep.method} ${ep.path} does not reject __proto__ or constructor fields, which may enable prototype pollution.`,
+            payload: pollutionBody,
+            evidence: `Response showed isAdmin=true after __proto__/constructor injection`,
+            description: `Endpoint ${ep.method} ${ep.path} reflected an injected privilege after __proto__ or constructor fields were submitted.`,
             remediation: 'Strip __proto__ and constructor from input. Use Object.create(null) for dictionaries.',
             owaspCategory: this.owaspCategory,
             request: res.request,
@@ -182,4 +182,11 @@ function getFieldValue(field: string): any {
 
 function isPrivilegeField(field: string): boolean {
   return /admin|role|privilege|permission|access|verified|password/i.test(field);
+}
+
+export function buildPrototypePollutionBody(baseBody: Record<string, unknown>): string {
+  const entries = Object.entries(baseBody).map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`);
+  entries.push('"__proto__":{"isAdmin":true}');
+  entries.push('"constructor":{"prototype":{"isAdmin":true}}');
+  return `{${entries.join(',')}}`;
 }

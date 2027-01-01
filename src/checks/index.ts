@@ -32,10 +32,10 @@ export function getAllChecks(): BaseCheck[] {
 }
 
 export function getChecksByIds(ids: string[]): BaseCheck[] {
-  const idSet = new Set(ids);
-  const found = ALL_CHECKS.filter(c => idSet.has(c.id));
-  if (found.length !== ids.length) {
-    const missing = ids.filter(id => !ALL_CHECKS.some(c => c.id === id));
+  const uniqueIds = [...new Set(ids)];
+  const found = ALL_CHECKS.filter(c => uniqueIds.includes(c.id));
+  const missing = uniqueIds.filter(id => !ALL_CHECKS.some(c => c.id === id));
+  if (missing.length > 0) {
     throw new Error(`Unknown check(s): ${missing.join(', ')}`);
   }
   return found;

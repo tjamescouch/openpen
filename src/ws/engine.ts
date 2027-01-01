@@ -72,6 +72,15 @@ export function connect(url: string, options: {
 }
 
 /**
+ * Wait briefly for an unsolicited greeting so later probes can ignore it.
+ */
+export async function drainGreeting(conn: WsConnection, timeout = 250): Promise<string[]> {
+  const startIdx = conn.messages.length;
+  await new Promise(r => setTimeout(r, timeout));
+  return conn.messages.slice(startIdx).filter(m => m.direction === 'received').map(m => m.data);
+}
+
+/**
  * Send a message and wait for a response
  */
 export function sendAndWait(conn: WsConnection, data: string, options: {
@@ -82,19 +91,23 @@ export function sendAndWait(conn: WsConnection, data: string, options: {
   const startIdx = conn.messages.length;
 
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       conn.ws.removeListener('message', onMessage);
-      resolve(null);
-    }, timeout);
+      resolve(value);
+    };
+
+    const timer = setTimeout(() => finish(null), timeout);
 
     const check = () => {
       for (let i = startIdx; i < conn.messages.length; i++) {
         const msg = conn.messages[i];
         if (msg.direction === 'received') {
           if (!options.matchFn || options.matchFn(msg.data)) {
-            clearTimeout(timer);
-            conn.ws.removeListener('message', onMessage);
-            resolve(msg.data);
+            finish(msg.data);
             return true;
           }
         }
@@ -133,9 +146,18 @@ export function close(conn: WsConnection): Promise<void> {
       resolve();
       return;
     }
-    conn.ws.on('close', () => resolve());
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+
+    const timer = setTimeout(finish, 1000);
+    conn.ws.once('close', finish);
     conn.ws.close();
-    setTimeout(() => resolve(), 1000);
   });
 }
 
@@ -146,20 +168,24 @@ export function waitForMessages(conn: WsConnection, count: number, timeout = 300
   const startIdx = conn.messages.length;
 
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.ws.removeListener('message', onMessage);
       resolve(conn.messages.slice(startIdx));
-    }, timeout);
-
-    const check = () => {
-      const received = conn.messages.slice(startIdx).filter(m => m.direction === 'received');
-      if (received.length >= count) {
-        clearTimeout(timer);
-        resolve(conn.messages.slice(startIdx));
-      }
     };
 
-    conn.ws.on('message', () => check());
-    check();
+    const timer = setTimeout(finish, timeout);
+
+    const onMessage = () => {
+      const received = conn.messages.slice(startIdx).filter(m => m.direction === 'received');
+      if (received.length >= count) finish();
+    };
+
+    conn.ws.on('message', onMessage);
+    onMessage();
   });
 }
 

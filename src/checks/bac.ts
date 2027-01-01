@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest } from '../utils/http.js';
+import { endpointUrl, joinUrl, pathParameters, resolvePath } from '../utils/endpoint.js';
 
 const IDOR_TEST_IDS = ['1', '2', '0', '999999', '-1', 'admin', 'test'];
 
@@ -25,32 +26,20 @@ export class BrokenAccessControlCheck extends BaseCheck {
     );
 
     const testIds = config.depth === 'shallow' ? IDOR_TEST_IDS.slice(0, 3) : IDOR_TEST_IDS;
+    const hasAuth = Boolean(target.auth && Object.keys(target.auth.headers).length > 0);
 
     for (const ep of idEndpoints) {
-      // Replace path params with test IDs
-      const pathParams = ep.parameters.filter(p => p.in === 'path');
-      if (pathParams.length === 0 && ep.path.includes('{')) {
-        // Extract param names from path template
-        const matches = ep.path.match(/\{(\w+)\}/g) || [];
-        for (const m of matches) {
-          pathParams.push({
-            name: m.slice(1, -1),
-            in: 'path',
-            type: 'string',
-            required: true,
-          });
-        }
-      }
+      const pathParams = pathParameters(ep);
 
       for (const param of pathParams) {
-        const successfulIds: string[] = [];
+        const unauthSuccessfulIds: string[] = [];
 
         for (const testId of testIds) {
-          const path = ep.path.replace(`{${param.name}}`, testId);
-          const url = target.baseUrl + path;
+          const path = resolvePath(ep.path, ep.parameters, { [param.name]: testId });
+          const url = joinUrl(target.baseUrl, path);
 
           try {
-            const res = await sendRequest({
+            await sendRequest({
               url,
               method: ep.method,
               headers: target.globalHeaders,
@@ -58,26 +47,37 @@ export class BrokenAccessControlCheck extends BaseCheck {
             });
             requestCount++;
 
-            if (res.response.statusCode >= 200 && res.response.statusCode < 300) {
-              successfulIds.push(testId);
+            if (hasAuth) {
+              const unauth = await sendRequest({
+                url,
+                method: ep.method,
+                headers: {},
+                timeout: config.timeout,
+              });
+              requestCount++;
+              if (unauth.response.statusCode >= 200 && unauth.response.statusCode < 300) {
+                unauthSuccessfulIds.push(testId);
+              }
             }
           } catch {
             // skip
           }
         }
 
-        // If multiple different IDs succeed, possible IDOR
-        if (successfulIds.length > 1) {
+        // Multiple IDs succeeding is only meaningful as broken access control
+        // when unauthenticated callers can read more than one object.
+        const evidenceIds = hasAuth ? unauthSuccessfulIds : [];
+        if (evidenceIds.length > 1) {
           findings.push({
             id: `bac-idor-${ep.method}-${ep.path}-${param.name}`,
             checkId: this.id,
             checkName: this.name,
             severity: 'high',
-            endpoint: target.baseUrl + ep.path,
+            endpoint: joinUrl(target.baseUrl, ep.path),
             method: ep.method,
             parameter: param.name,
-            evidence: `Multiple IDs returned 2xx: ${successfulIds.join(', ')}`,
-            description: `Endpoint ${ep.method} ${ep.path} returns successful responses for multiple ID values in "${param.name}". This may indicate missing authorization checks (IDOR).`,
+            evidence: `Multiple IDs returned 2xx without authentication: ${evidenceIds.join(', ')}`,
+            description: `Endpoint ${ep.method} ${ep.path} returns successful unauthenticated responses for multiple ID values in "${param.name}". This may indicate missing authorization checks (IDOR).`,
             remediation: 'Implement proper authorization checks. Verify the authenticated user has access to the requested resource.',
             owaspCategory: this.owaspCategory,
           });
@@ -85,9 +85,9 @@ export class BrokenAccessControlCheck extends BaseCheck {
       }
     }
 
-    // Test HTTP method override
+    // Test unexpected HTTP methods on GET endpoints
     for (const ep of target.endpoints.filter(e => e.method === 'GET').slice(0, 5)) {
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
       try {
         const res = await sendRequest({
           url,
@@ -97,7 +97,7 @@ export class BrokenAccessControlCheck extends BaseCheck {
         });
         requestCount++;
 
-        if (res.response.statusCode < 400 && res.response.statusCode !== 405) {
+        if (res.response.statusCode < 400) {
           findings.push({
             id: `bac-method-${ep.path}`,
             checkId: this.id,

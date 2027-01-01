@@ -5,6 +5,7 @@
 import { BaseCheck, type CheckResult } from './base.js';
 import type { ScanTarget, ScanConfig, Finding } from '../types.js';
 import { sendRequest, Semaphore, RateLimiter } from '../utils/http.js';
+import { endpointUrl } from '../utils/endpoint.js';
 import { XSS_PAYLOADS } from '../fuzzer/payloads.js';
 
 export class XssCheck extends BaseCheck {
@@ -29,7 +30,7 @@ export class XssCheck extends BaseCheck {
 
     for (const ep of target.endpoints) {
       if (ep.method !== 'GET') continue; // reflected XSS mainly via GET
-      const url = target.baseUrl + ep.path;
+      const url = endpointUrl(target, ep);
 
       const params = ep.parameters.filter(p => p.in === 'query');
       // Also test a generic param if none defined
@@ -51,7 +52,7 @@ export class XssCheck extends BaseCheck {
               requestCount++;
 
               // Check if payload is reflected unescaped
-              if (res.response.bodySnippet.includes(payload)) {
+              if (res.body.includes(payload)) {
                 const contentType = res.response.headers['content-type'] || '';
                 const isHtml = contentType.includes('html');
 
